@@ -50,3 +50,27 @@ describe('launch screen', () => {
     expect((await status(`?preview=${key}`)).preview).toBe(true);
   });
 });
+
+describe('launch ceremony', () => {
+  it('only the ceremony link shows "Launch now", and it opens the site for everyone', async () => {
+    await put({ enabled: true, launchAt: new Date(Date.now() + 86_400_000).toISOString(), ceremonySeconds: 5 });
+    const settings = (await api().get('/api/v1/admin/settings').set(auth(admin.token))).body;
+    const key = settings.launchCeremonyKey as string;
+    expect(key.length).toBeGreaterThan(10);
+    expect(settings.launch.ceremonyKey).toBeUndefined();
+    expect(key).not.toBe(settings.launchPreviewKey);
+
+    expect((await status()).canLaunch).toBe(false);
+    const s = await status(`?launch=${key}`);
+    expect(s).toMatchObject({ active: true, canLaunch: true, ceremonySeconds: 5 });
+    expect(JSON.stringify((await api().get('/api/v1/site')).body)).not.toContain(key);
+
+    expect((await api().post('/api/v1/site/launch/now').send({ key: 'wrong-key-123' })).status).toBe(400);
+    expect((await status()).active).toBe(true);
+    const r = await api().post('/api/v1/site/launch/now').send({ key });
+    expect(r.status).toBe(200);
+    expect(r.body.active).toBe(false);
+    expect((await status()).active).toBe(false);
+    expect((await api().get('/api/v1/site')).body.launch.active).toBe(false);
+  });
+});

@@ -1,8 +1,10 @@
 import { Router } from 'express';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { db, schema } from '../../db';
-import { ah } from '../../lib/http';
-import { randomBytes } from 'node:crypto';
+import { ah, parse } from '../../lib/http';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { z } from 'zod';
+import { badRequest } from '../../lib/errors';
 import { getSetting, setSetting } from '../../lib/settings';
 import { isPaid, optionalMember } from '../../middleware/auth';
 import { publicUser } from '../../lib/serialize';
@@ -18,7 +20,7 @@ export async function catalogue(activeOnly = true) {
   return out;
 }
 
-export type LaunchSetting = { enabled?: boolean; launchAt?: string | null; title?: string; message?: string; previewKey?: string };
+export type LaunchSetting = { enabled?: boolean; launchAt?: string | null; title?: string; message?: string; previewKey?: string; ceremonyKey?: string; ceremonySeconds?: number; launchedAt?: string };
 
 /** Secret key that lets the team open the real site while the launch screen is up (Admin → Settings → Launch screen → Preview). */
 export async function launchPreviewKey() {
@@ -29,14 +31,25 @@ export async function launchPreviewKey() {
   return key;
 }
 
+/** Secret key for the launch ceremony link: shows a "Launch now" button that opens the site for everyone. */
+export async function launchCeremonyKey() {
+  const l = await getSetting<LaunchSetting>('launch', {});
+  if (l.ceremonyKey) return l.ceremonyKey;
+  const key = randomBytes(12).toString('base64url');
+  await setSetting('launch', { ...l, ceremonyKey: key }, 'system');
+  return key;
+}
+
+const same = (a: unknown, b: string | undefined) => typeof a === 'string' && !!b && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
 /** What the member app needs to decide whether to show the launch countdown. Opens by itself once launchAt passes. */
-export async function launchStatus(preview?: unknown) {
+export async function launchStatus(preview?: unknown, ceremony?: unknown) {
   const l = await getSetting<LaunchSetting>('launch', {});
   const now = Date.now();
   const at = l.launchAt ? Date.parse(l.launchAt) : NaN;
   const waiting = !!l.enabled && (Number.isNaN(at) || at > now);
-  const previewing = waiting && typeof preview === 'string' && !!l.previewKey && preview === l.previewKey;
-  return { active: waiting && !previewing, preview: previewing, launchAt: Number.isNaN(at) ? null : new Date(at).toISOString(), title: l.title ?? '', message: l.message ?? '', serverNow: new Date(now).toISOString() };
+  const previewing = waiting && same(preview, l.previewKey);
+  return { active: waiting && !previewing, preview: previewing, canLaunch: waiting && same(ceremony, l.ceremonyKey), ceremonySeconds: l.ceremonySeconds ?? 10, launchAt: Number.isNaN(at) ? null : new Date(at).toISOString(), title: l.title ?? '', message: l.message ?? '', serverNow: new Date(now).toISOString() };
 }
 
 type Banner = { id: string; audience?: string; startsAt?: string | null; endsAt?: string | null; active?: boolean };
@@ -56,7 +69,7 @@ site.get('/', optionalMember, ah(async (req, res) => {
     getSetting<Record<string, string>>('legal', {}),
     getSetting<Record<string, number>>('uploads', {}),
     catalogue(),
-    launchStatus(req.query.preview),
+    launchStatus(req.query.preview, req.query.launch),
   ]);
   const who = !req.user ? 'visitors' : isPaid(req.user) ? 'paid' : 'free';
   const now = Date.now();
@@ -77,7 +90,16 @@ site.get('/', optionalMember, ah(async (req, res) => {
 }));
 
 /** Small, fast check used by the launch countdown screen. */
-site.get('/launch', ah(async (req, res) => { res.json(await launchStatus(req.query.preview)); }));
+site.get('/launch', ah(async (req, res) => { res.json(await launchStatus(req.query.preview, req.query.launch)); }));
+
+/** The "Launch now" button on the ceremony link: opens the site for everyone. */
+site.post('/launch/now', ah(async (req, res) => {
+  const { key } = parse(z.object({ key: z.string().max(100) }), req.body);
+  const l = await getSetting<LaunchSetting>('launch', {});
+  if (!same(key, l.ceremonyKey)) throw badRequest('This launch link isn’t valid. Copy it again from Admin → Settings → Launch screen.');
+  if (l.enabled) await setSetting('launch', { ...l, enabled: false, launchedAt: new Date().toISOString() }, 'launch-ceremony');
+  res.json(await launchStatus());
+}));
 
 site.get('/catalogue', ah(async (_req, res) => { res.json(await catalogue()); }));
 site.get('/legal/:key', ah(async (req, res) => {

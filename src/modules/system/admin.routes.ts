@@ -9,7 +9,7 @@ import { getSetting, secretHints, setSecret, setSetting } from '../../lib/settin
 import { normalizePhone } from '../../lib/codes';
 import { fast2smsBalance, sendTextSms, smsConfig } from '../../lib/sms';
 import { env, isProd } from '../../config/env';
-import { launchPreviewKey } from './site.routes';
+import { launchCeremonyKey, launchPreviewKey } from './site.routes';
 import { requireAdmin, requirePerm } from '../../middleware/auth';
 import { catalogue } from './site.routes';
 import { runJobs } from '../../jobs';
@@ -28,7 +28,7 @@ const GROUPS = {
   features: z.object({ community: z.boolean(), videoPosts: z.boolean(), follows: z.boolean(), chat: z.boolean(), earlyAccess: z.boolean(), signups: z.boolean(), memberCastings: z.boolean() }).partial(),
   chat: z.object({ dailyLimit: z.number().int().min(1).max(1000), blockPhoneNumbers: z.boolean(), blockedWords: z.string().max(2000) }).partial(),
   maintenance: z.object({ enabled: z.boolean(), message: z.string().max(300) }).partial(),
-  launch: z.object({ enabled: z.boolean(), launchAt: z.string().datetime({ offset: true }).nullable(), title: z.string().max(80), message: z.string().max(300) }).partial(),
+  launch: z.object({ enabled: z.boolean(), launchAt: z.string().datetime({ offset: true }).nullable(), title: z.string().max(80), message: z.string().max(300), ceremonySeconds: z.number().int().min(3).max(60) }).partial(),
   firebase: z.object({ apiKey: z.string().trim().max(100), authDomain: z.string().trim().max(200), projectId: z.string().trim().regex(/^$|^[a-z0-9-]{4,40}$/, 'Project ID is lowercase letters, numbers and dashes'), appId: z.string().trim().max(100), messagingSenderId: z.string().trim().max(40) }).partial(),
   legal: z.object({ terms: z.string().max(50_000), privacy: z.string().max(50_000), refund: z.string().max(20_000), childSafety: z.string().max(20_000) }).partial(),
   security: z.object({ sessionTimeoutMin: z.number().int().min(5).max(1440), ipAllowlist: z.string().max(2000), loginAlerts: z.boolean() }).partial(),
@@ -40,9 +40,9 @@ adminSettings.get('/', ah(async (_req, res) => {
   const out: Record<string, unknown> = {};
   for (const k of Object.keys(GROUPS)) out[k] = await getSetting(k, {});
   out.sms = { ...(out.sms as object), ...(await smsConfig()) };
-  out.launch = { ...(out.launch as object), previewKey: undefined };
+  out.launch = { ...(out.launch as object), previewKey: undefined, ceremonyKey: undefined };
   const hints = await secretHints();
-  res.json({ ...out, appUrl: env.PUBLIC_APP_URL.replace(/\/$/, ''), launchPreviewKey: await launchPreviewKey(), secrets: { fast2smsApiKey: hints['fast2sms.apiKey'] ?? null } });
+  res.json({ ...out, appUrl: env.PUBLIC_APP_URL.replace(/\/$/, ''), launchPreviewKey: await launchPreviewKey(), launchCeremonyKey: await launchCeremonyKey(), secrets: { fast2smsApiKey: hints['fast2sms.apiKey'] ?? null } });
 }));
 
 adminSettings.put('/:group', ah(async (req, res) => {
