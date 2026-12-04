@@ -15,7 +15,7 @@ const schema = z.object({
   SECRETS_KEY: z.string().regex(/^[0-9a-f]{64}$/i, 'SECRETS_KEY must be 64 hex characters'),
   ACCESS_TOKEN_MINUTES: z.coerce.number().default(30),
   REFRESH_TOKEN_DAYS: z.coerce.number().default(30),
-  OTP_PROVIDER: z.enum(['dummy', 'fast2sms']).default('dummy'),
+  OTP_PROVIDER: z.enum(['dummy', 'fast2sms', 'firebase']).default('dummy'),
   DUMMY_OTP_CODE: z.string().regex(/^\d{4,6}$/).default('123456'),
   OTP_LENGTH: z.coerce.number().min(4).max(6).default(6),
   OTP_EXPIRY_MINUTES: z.coerce.number().default(5),
@@ -32,11 +32,19 @@ const schema = z.object({
   CASHFREE_SECRET_KEY: z.string().default(''),
   CASHFREE_ENV: z.enum(['sandbox', 'production']).default('sandbox'),
   PAYMENTS_MOCK: bool.default('true'),
-  STORAGE_DRIVER: z.enum(['local']).default('local'),
+  STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
+  // S3 (AWS) or any S3-compatible store such as Cloudflare R2. Only used when STORAGE_DRIVER=s3.
+  S3_BUCKET: z.string().default(''),
+  S3_REGION: z.string().default('ap-south-1'),
+  S3_ACCESS_KEY_ID: z.string().default(''),
+  S3_SECRET_ACCESS_KEY: z.string().default(''),
+  S3_ENDPOINT: z.string().default(''), // leave empty for AWS; R2: https://<account-id>.r2.cloudflarestorage.com
+  S3_PUBLIC_URL: z.string().default(''), // CloudFront / custom domain for public files; empty = the bucket's own URL
+  S3_FORCE_PATH_STYLE: bool.default('false'),
   UPLOAD_DIR: z.string().default('uploads'),
   MAX_PHOTO_MB: z.coerce.number().default(10),
   MAX_VIDEO_MB: z.coerce.number().default(50),
-  SEED_ADMIN_EMAIL: z.string().email().default('admin@castinghub.in'),
+  SEED_ADMIN_EMAIL: z.string().email().default('admin@filmytalents.com'),
   SEED_ADMIN_PASSWORD: z.string().min(6).default('admin123'),
   SEED_ADMIN_NAME: z.string().default('Admin'),
 });
@@ -62,4 +70,15 @@ if (isProd) {
 
 if (isProd && env.OTP_PROVIDER === 'dummy') {
   console.warn('⚠️  OTP_PROVIDER=dummy in production: anyone can log in with the dummy code. Switch to fast2sms before launch.');
+}
+
+if (env.STORAGE_DRIVER === 's3' && !isTest) {
+  const missing = [!env.S3_BUCKET && 'S3_BUCKET', !env.S3_ACCESS_KEY_ID && 'S3_ACCESS_KEY_ID', !env.S3_SECRET_ACCESS_KEY && 'S3_SECRET_ACCESS_KEY'].filter(Boolean);
+  if (missing.length) {
+    console.error(`❌ STORAGE_DRIVER=s3 needs ${missing.join(', ')} (see DEPLOY.md → 6b).`);
+    process.exit(1);
+  }
+}
+if (isProd && env.STORAGE_DRIVER === 'local') {
+  console.warn('⚠️  STORAGE_DRIVER=local in production: on Render/most clouds uploaded photos are lost on every deploy. Use S3 (DEPLOY.md → 6b).');
 }

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { memberCode } from '../../lib/codes';
 import { and, count, desc, eq, inArray, isNull, lt, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, schema } from '../../db';
@@ -49,7 +50,7 @@ router.get('/', optionalMember, ah(async (req, res) => {
   if (req.query.type && ['PHOTO', 'VIDEO', 'POST'].includes(String(req.query.type).toUpperCase())) w.push(eq(posts.type, String(req.query.type).toUpperCase() as 'PHOTO'));
   if (req.query.following === 'true' && req.user) w.push(sql`${posts.userId} IN (SELECT ${follows.followingId} FROM ${follows} WHERE ${follows.followerId} = ${req.user.id})`);
   if (req.query.user) {
-    const u = await db.query.users.findFirst({ where: eq(users.code, String(req.query.user).toUpperCase()), columns: { id: true } });
+    const u = await db.query.users.findFirst({ where: eq(users.code, memberCode(String(req.query.user))), columns: { id: true } });
     if (!u) throw notFound('Member');
     w.push(eq(posts.userId, u.id));
   }

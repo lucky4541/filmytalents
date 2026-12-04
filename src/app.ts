@@ -4,7 +4,7 @@ import helmet from 'helmet';
 import path from 'path';
 import pinoHttp from 'pino-http';
 import { env } from './config/env';
-import { kycLinkOk } from './lib/storage';
+import { kycLinkOk, presignedGet, s3PublicBase, usingS3 } from './lib/storage';
 import { logger } from './lib/logger';
 import { apiLimiter } from './middleware/rateLimit';
 import { errorHandler, notFoundHandler } from './middleware/error';
@@ -31,8 +31,18 @@ export function createApp() {
     if (!kycLinkOk(`/kyc${decodeURIComponent(req.path)}`, req.query.exp, req.query.sig)) { res.status(403).json({ error: { code: 'FORBIDDEN', message: 'This document link has expired or is not allowed' } }); return; }
     res.setHeader('Cache-Control', 'private, no-store');
     next();
-  }, express.static(path.resolve(env.UPLOAD_DIR, 'kyc'), { index: false, cacheControl: false, dotfiles: 'deny' }));
-  app.use('/uploads', express.static(path.resolve(env.UPLOAD_DIR), { maxAge: '7d', index: false }));
+  }, express.static(path.resolve(env.UPLOAD_DIR, 'kyc'), { index: false, cacheControl: false, dotfiles: 'deny' }), (req, res, next) => {
+    // Not on disk: on S3 the document lives in the private bucket → send a 5-minute presigned link.
+    if (!usingS3()) return next();
+    const key = `kyc${decodeURIComponent(req.path)}`;
+    if (key.includes('..')) return next();
+    presignedGet(key).then((u) => res.redirect(302, u)).catch(next);
+  });
+  app.use('/uploads', express.static(path.resolve(env.UPLOAD_DIR), { maxAge: '7d', index: false }), (req, res, next) => {
+    // Files uploaded before the move to S3 keep their old /uploads/… links: send them to the bucket.
+    if (!usingS3() || req.path.includes('..') || req.method !== 'GET') return next();
+    res.redirect(301, `${s3PublicBase()}${req.path}`);
+  });
 
   app.get('/health', async (_req, res) => {
     let db = 'ok';

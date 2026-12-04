@@ -39,7 +39,13 @@ describe('checkout (mock gateway)', () => {
     expect(o.body.checkout.mock).toBe(true);
     const v = await api().post('/api/v1/payments/verify').set(auth(m.token)).send({ paymentId: o.body.paymentId, mock: 'success', method: 'UPI' });
     expect(v.body.status).toBe('SUCCESS');
-    expect(v.body.payment.invoiceNo).toMatch(/^CH-INV-\d{4}-\d{2}\/\d{5}$/);
+    expect(v.body.payment.invoiceNo).toMatch(/^FT-INV-\d{4}-\d{2}\/\d{5}$/);
+    // The serial continues across a prefix change in the same financial year (old CH-INV-… invoices)
+    const [fyPart, serial] = v.body.payment.invoiceNo.replace('FT-INV-', '').split('/');
+    await db.update(schema.payments).set({ invoiceNo: `CH-INV-${fyPart}/${String(Number(serial) + 50).padStart(5, '0')}` }).where(eq(schema.payments.id, o.body.paymentId));
+    const { nextInvoiceNo } = await import('../src/modules/payments/service');
+    expect(await nextInvoiceNo()).toBe(`FT-INV-${fyPart}/${String(Number(serial) + 51).padStart(5, '0')}`);
+    await db.update(schema.payments).set({ invoiceNo: v.body.payment.invoiceNo }).where(eq(schema.payments.id, o.body.paymentId));
     const me = await api().get('/api/v1/me').set(auth(m.token));
     expect(me.body.user.plan.isPaid).toBe(true);
     const inv = await api().get(`/api/v1/payments/${o.body.paymentId}/invoice`).set(auth(m.token));
@@ -73,21 +79,6 @@ describe('checkout (mock gateway)', () => {
     expect(h.body.items[0].status).toBe('FAILED');
     const o2 = await api().post('/api/v1/payments/order').set(auth(m.token)).send({ planId: 'pro', cycle: 'MONTHLY', billing, gateway: 'cashfree' });
     expect(o2.body.gateway).toBe('cashfree');
-  });
-
-  it('referral: inviter gets 7 bonus days on the first payment', async () => {
-    const inviter = await loginMember();
-    const friend = await loginMember(undefined, { referralCode: inviter.user.referralCode });
-    const o = await api().post('/api/v1/payments/order').set(auth(friend.token)).send({ planId: 'pro', cycle: 'MONTHLY', billing });
-    await api().post('/api/v1/payments/verify').set(auth(friend.token)).send({ paymentId: o.body.paymentId, mock: 'success' });
-    const u = await db.query.users.findFirst({ where: eq(schema.users.id, inviter.user.id) });
-    expect(u!.bonusDays).toBe(7);
-    // Bonus is added when the inviter goes Pro.
-    const o2 = await api().post('/api/v1/payments/order').set(auth(inviter.token)).send({ planId: 'pro', cycle: 'MONTHLY', billing });
-    await api().post('/api/v1/payments/verify').set(auth(inviter.token)).send({ paymentId: o2.body.paymentId, mock: 'success' });
-    const u2 = await db.query.users.findFirst({ where: eq(schema.users.id, inviter.user.id) });
-    expect(u2!.bonusDays).toBe(0);
-    expect((u2!.planUntil!.getTime() - Date.now()) / 86_400_000).toBeGreaterThan(34);
   });
 });
 
@@ -179,5 +170,20 @@ describe('per-plan features', () => {
     expect((await api().get('/api/v1/me/views').set(auth(m.token))).body.locked).not.toBe(true);
     await api().patch('/api/v1/admin/plans/basic-test').set(auth(admin.token)).send({ limits: { applicationsPerMonth: null, chat: true, postCastings: true, videoPosts: false, earlyAccess: true, whoViewed: true, boost: false } });
     expect((await api().post('/api/v1/chat/start').set(auth(m.token)).send({ code: other.user.code })).status).not.toBe(402);
+  });
+});
+
+describe('Razorpay webhook status (go-live checklist)', () => {
+  it('records good and bad webhooks for the admin panel', async () => {
+    const { loginAdmin } = await import('./helpers');
+    const admin = await loginAdmin();
+    const body = JSON.stringify({ event: 'filmytalents.webhook_test', payload: {} });
+    await api().post('/api/v1/webhooks/razorpay').set('content-type', 'application/json').set('x-razorpay-signature', 'bad').send(body);
+    expect((await api().post('/api/v1/webhooks/razorpay').set('content-type', 'application/json').set('x-razorpay-signature', hmacSha256('whsec_test_123', body)).send(body)).status).toBe(200);
+    const g = (await api().get('/api/v1/admin/settings/payments').set(auth(admin.token))).body;
+    expect(g.webhookStatus.razorpay.lastEvent).toBe('filmytalents.webhook_test');
+    expect(g.webhookStatus.razorpay.lastMode).toBe('test');
+    expect(g.webhookStatus.razorpay.lastError).toMatch(/Signature/);
+    expect(g.webhookEvents.razorpay).toContain('payment.captured');
   });
 });

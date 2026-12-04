@@ -3,7 +3,8 @@ import { eq } from 'drizzle-orm';
 import { db, schema } from '../../db';
 import { ah } from '../../lib/http';
 import { logger } from '../../lib/logger';
-import { verifyCashfreeWebhook, verifyRazorpayWebhook } from './gateways';
+import { recordWebhook, verifyCashfreeWebhook, verifyRazorpayWebhook } from './gateways';
+import { adjustForRefund } from '../referrals/service';
 import { markFailed, markPaid } from './service';
 
 /**
@@ -18,11 +19,16 @@ const byOrder = (orderId: string) => db.query.payments.findFirst({ where: eq(pay
 
 router.post('/razorpay', ah(async (req, res) => {
   const raw = req.body as Buffer;
-  if (!(await verifyRazorpayWebhook(raw, req.header('x-razorpay-signature')))) {
+  const mode = await verifyRazorpayWebhook(raw, req.header('x-razorpay-signature'));
+  if (!mode) {
     logger.warn('razorpay webhook: bad signature');
+    await recordWebhook('razorpay', { ok: false, error: req.header('x-razorpay-signature') ? 'Signature didn’t match — check the webhook secret' : 'No signature header' });
     return res.status(400).json({ ok: false });
   }
-  const evt = JSON.parse(raw.toString('utf8')) as { event: string; payload: Record<string, { entity: Record<string, unknown> }> };
+  let evt: { event: string; payload: Record<string, { entity: Record<string, unknown> }> };
+  try { evt = JSON.parse(raw.toString('utf8')); } catch { return res.status(400).json({ ok: false }); }
+  evt.payload ??= {};
+  await recordWebhook('razorpay', { ok: true, event: evt.event, mode });
   const pay = evt.payload.payment?.entity;
   const orderId = (pay?.order_id ?? evt.payload.order?.entity?.id) as string | undefined;
   if ((evt.event === 'payment.captured' || evt.event === 'order.paid') && orderId) {
@@ -34,7 +40,10 @@ router.post('/razorpay', ah(async (req, res) => {
   } else if (evt.event === 'refund.processed') {
     const r = evt.payload.refund?.entity;
     const p = r ? await db.query.payments.findFirst({ where: eq(payments.gatewayPaymentId, String(r.payment_id)) }) : undefined;
-    if (p && !p.refundedAt) await db.update(payments).set({ refundedAt: new Date() }).where(eq(payments.id, p.id));
+    if (p && !p.refundedAt) {
+      const [row] = await db.update(payments).set({ refundedAt: new Date() }).where(eq(payments.id, p.id)).returning();
+      await adjustForRefund(row);
+    }
   }
   res.json({ ok: true });
 }));
@@ -43,9 +52,11 @@ router.post('/cashfree', ah(async (req, res) => {
   const raw = req.body as Buffer;
   if (!(await verifyCashfreeWebhook(raw, req.header('x-webhook-signature'), req.header('x-webhook-timestamp')))) {
     logger.warn('cashfree webhook: bad signature');
+    await recordWebhook('cashfree', { ok: false, error: 'Signature didn’t match — check the secret key' });
     return res.status(400).json({ ok: false });
   }
   const evt = JSON.parse(raw.toString('utf8')) as { type: string; data: { order?: { order_id: string }; payment?: { cf_payment_id: number | string; payment_group?: string; payment_message?: string }; refund?: { order_id: string; refund_status: string } } };
+  await recordWebhook('cashfree', { ok: true, event: evt.type });
   const orderId = evt.data.order?.order_id ?? evt.data.refund?.order_id;
   const p = orderId ? await byOrder(orderId) : undefined;
   if (p) {

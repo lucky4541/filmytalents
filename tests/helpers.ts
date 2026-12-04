@@ -19,7 +19,7 @@ export async function loginMember(phone = newPhone(), extra: Record<string, unkn
   return { token: v.body.accessToken as string, refresh: v.body.refreshToken as string, user: v.body.user, phone };
 }
 
-export async function loginAdmin(email = 'admin@castinghub.in', password = 'admin123') {
+export async function loginAdmin(email = 'admin@filmytalents.com', password = 'admin123') {
   const r = await api().post('/api/v1/admin/auth/login').send({ email, password });
   if (r.status !== 200) throw new Error(`admin login failed ${r.status} ${JSON.stringify(r.body)}`);
   return { token: r.body.accessToken as string, refresh: r.body.refreshToken as string, admin: r.body.admin };

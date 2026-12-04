@@ -127,7 +127,7 @@ dataRequests.get('/:id/export', ah(async (req, res) => {
   if (!r) throw notFound('Request');
   const data = await exportData(r.userId);
   await audit(req, 'users', 'Downloaded member data export', data.account.code);
-  res.setHeader('Content-Disposition', `attachment; filename="casting-hub-${data.account.code}.json"`);
+  res.setHeader('Content-Disposition', `attachment; filename="filmytalents-${data.account.code}.json"`);
   res.json(data);
 }));
 

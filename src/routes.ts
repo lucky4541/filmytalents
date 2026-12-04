@@ -13,6 +13,7 @@ import share from './modules/castings/share.routes';
 import memberPayments, { plansRouter } from './modules/payments/member.routes';
 import webhooks from './modules/payments/webhooks';
 import { adminCoupons, adminGateways, adminPayments, adminPlans } from './modules/payments/admin.routes';
+import { adminReferrals } from './modules/referrals/admin.routes';
 import notifications from './modules/engage/notifications.routes';
 import { engage } from './modules/engage/admin.routes';
 import { adminSupport, memberSupport } from './modules/engage/support.routes';
@@ -50,6 +51,7 @@ export function registerRoutes(app: Express) {
   app.use('/api/v1/payments', memberPayments);
   app.use('/api/v1/webhooks', webhooks);
   app.use('/api/v1/admin/payments', adminPayments);
+  app.use('/api/v1/admin/referrals', adminReferrals);
   app.use('/api/v1/admin/plans', adminPlans);
   app.use('/api/v1/admin/coupons', adminCoupons);
   app.use('/api/v1/admin/settings/payments', adminGateways);

@@ -6,6 +6,7 @@ import { ah, paging, pageResult, parse } from '../../lib/http';
 import { badRequest, conflict, forbidden, notFound, paymentRequired } from '../../lib/errors';
 import { meUser, publicUser, ageFrom } from '../../lib/serialize';
 import { removeFile, runUpload, saveFile, signDocs, uploader } from '../../lib/storage';
+import { describeTerms, programSettings, referrerTotals, termsFor, UPI_RE } from '../referrals/service';
 import { env } from '../../config/env';
 import { planAllows, requireMember } from '../../middleware/auth';
 import { authLimiter } from '../../middleware/rateLimit';
@@ -15,7 +16,7 @@ import { PREF_KEYS, PRIVACY_KEYS, flagsSchema, phoneField, profileSchema } from 
 import { brandName } from '../../lib/brand';
 import { EXPORT_VALID_DAYS, exportData } from './review.routes';
 
-const { users, media, savedSearches, blocks, profileViews, verificationRequests, dataRequests } = schema;
+const { users, media, savedSearches, blocks, profileViews, verificationRequests, dataRequests, referralRewards, payments } = schema;
 const router = Router();
 router.use(requireMember);
 
@@ -96,8 +97,8 @@ router.post('/phone/send', authLimiter, ah(async (req, res) => {
 }));
 
 router.post('/phone/verify', authLimiter, ah(async (req, res) => {
-  const { phone, code } = parse(z.object({ phone: phoneField, code: z.string().regex(/^\d{4,6}$/) }), req.body);
-  await verifyOtp(phone, code, 'CHANGE_PHONE');
+  const { phone, code, firebaseToken } = parse(z.object({ phone: phoneField, code: z.string().regex(/^\d{4,6}$/), firebaseToken: z.string().max(4096).optional() }), req.body);
+  await verifyOtp(phone, code, 'CHANGE_PHONE', firebaseToken);
   const [user] = await db.update(users).set({ phone, phoneVerifiedAt: new Date() }).where(eq(users.id, req.user!.id)).returning();
   res.json({ user: meUser(user) });
 }));
@@ -208,15 +209,47 @@ router.get('/blocks', ah(async (req, res) => {
 /* ---------------------------- Referrals ---------------------------- */
 
 router.get('/referrals', ah(async (req, res) => {
-  const rows = await db.select().from(users).where(eq(users.referredById, req.user!.id)).orderBy(desc(users.createdAt)).limit(100);
+  const me = req.user!;
+  const [program, terms, totals, invited, rewards] = await Promise.all([
+    programSettings(),
+    termsFor(me),
+    referrerTotals(me.id),
+    db.select({ id: users.id, name: users.name, code: users.code, createdAt: users.createdAt, planId: users.planId, planUntil: users.planUntil }).from(users).where(eq(users.referredById, me.id)).orderBy(desc(users.createdAt)).limit(200),
+    db.select({ r: referralRewards, name: users.name, planId: payments.planId, cycle: payments.cycle }).from(referralRewards)
+      .innerJoin(users, eq(users.id, referralRewards.referredId)).innerJoin(payments, eq(payments.id, referralRewards.paymentId))
+      .where(eq(referralRewards.referrerId, me.id)).orderBy(desc(referralRewards.createdAt)).limit(200),
+  ]);
+  const byUser = new Map<string, { amount: number; days: number }>();
+  for (const x of rewards) if (x.r.status !== 'CANCELLED') {
+    const t = byUser.get(x.r.referredId) ?? { amount: 0, days: 0 };
+    t.amount += x.r.kind === 'CASH' ? x.r.amount : 0; t.days += x.r.days; byUser.set(x.r.referredId, t);
+  }
+  const now = new Date();
   res.json({
-    code: req.user!.referralCode,
-    link: `${env.PUBLIC_APP_URL.replace(/\/$/, '')}/join?ref=${req.user!.referralCode}`,
-    joined: rows.length,
-    upgraded: rows.filter((r) => r.planId !== 'free').length,
-    bonusDays: req.user!.bonusDays,
-    items: rows.map((r) => ({ name: r.name || 'New member', joinedAt: r.createdAt, isPro: r.planId !== 'free' })),
+    code: me.referralCode,
+    link: `${env.PUBLIC_APP_URL.replace(/\/$/, '')}/join?ref=${me.referralCode}`,
+    active: !!terms,
+    terms: terms ? describeTerms(terms) : null,
+    termsType: terms?.type ?? null,
+    minPayout: program.minPayout,
+    payoutUpi: me.payoutUpi ?? '',
+    joined: invited.length,
+    upgraded: invited.filter((u) => byUser.has(u.id) || (u.planId !== 'free' && u.planUntil && u.planUntil > now)).length,
+    bonusDays: me.bonusDays,
+    totals,
+    items: invited.map((u) => ({
+      name: u.name || 'New member', joinedAt: u.createdAt,
+      isPro: u.planId !== 'free' && !!u.planUntil && u.planUntil > now,
+      earned: byUser.get(u.id)?.amount ?? 0, days: byUser.get(u.id)?.days ?? 0,
+    })),
+    rewards: rewards.map(({ r, name, planId, cycle }) => ({ id: r.id, at: r.createdAt, from: name || 'Member', plan: `${planId} · ${cycle.toLowerCase()}`, kind: r.kind, amount: r.amount, days: r.days, status: r.status, paidAt: r.paidAt, note: r.note })),
   });
+}));
+
+router.patch('/referrals/payout', ah(async (req, res) => {
+  const b = parse(z.object({ upi: z.string().trim().max(100).refine((v) => v === '' || UPI_RE.test(v), 'Enter a valid UPI ID, e.g. name@okaxis') }), req.body);
+  await db.update(users).set({ payoutUpi: b.upi || null }).where(eq(users.id, req.user!.id));
+  res.json({ payoutUpi: b.upi });
 }));
 
 /* ---------------------------- Verification ---------------------------- */

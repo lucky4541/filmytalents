@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { castingCode } from '../../lib/codes';
 import { and, arrayOverlaps, asc, count, desc, eq, gt, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, schema } from '../../db';
@@ -71,7 +72,7 @@ publicCastings.get('/', optionalMember, ah(async (req, res) => {
 
 async function liveByCode(code: string) {
   await publishDue();
-  const c = await db.query.castings.findFirst({ where: eq(castings.code, code.toUpperCase()) });
+  const c = await db.query.castings.findFirst({ where: eq(castings.code, castingCode(code)) });
   if (!c || !['LIVE', 'CLOSED'].includes(c.status)) throw notFound('Casting');
   return c;
 }

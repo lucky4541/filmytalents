@@ -6,13 +6,15 @@ import { ah, paging, pageResult, parse } from '../../lib/http';
 import { badRequest, notFound } from '../../lib/errors';
 import { audit } from '../../lib/audit';
 import { notify } from '../../lib/notify';
-import { secretHints, setSecret, setSetting } from '../../lib/settings';
+import { getSecret, getSetting, secretHints, setSecret, setSetting } from '../../lib/settings';
+import { hmacSha256 } from '../../lib/crypto';
 import { maskPhone, randomCode } from '../../lib/codes';
 import { clearPlanCache, requireAdmin, requirePerm } from '../../middleware/auth';
 import { env } from '../../config/env';
-import { fetchStatus, paymentSettings, refund, secretKey, testConnection, type GatewayId, type Mode } from './gateways';
+import { fetchStatus, paymentSettings, refund, secretKey, testConnection, type GatewayId, type Mode, type WebhookStatus } from './gateways';
 import { markPaid, rupees } from './service';
 import { invoiceHtml } from './invoice';
+import { adjustForRefund } from '../referrals/service';
 
 const { payments, users, plans, planPrices, coupons } = schema;
 const cycle = z.enum(['MONTHLY', 'QUARTERLY', 'HALFYEARLY', 'YEARLY']);
@@ -129,6 +131,7 @@ adminPayments.post('/:id/refund', ah(async (req, res) => {
     const later = await db.query.payments.findFirst({ where: and(eq(payments.userId, p.userId), eq(payments.status, 'SUCCESS'), gte(payments.paidAt, p.paidAt ?? p.createdAt)) });
     if (!later || later.id === p.id) await db.update(users).set({ planId: 'free', planCycle: null, planUntil: null }).where(eq(users.id, p.userId));
   }
+  await adjustForRefund(row);
   await notify(p.userId, 'payment', 'Refund started', `${rupees(amount)} is on its way to your original payment method (5–7 working days).`, '/my-plan');
   await audit(req, 'payments', `Refunded ${rupees(amount)}${full ? ' (full)' : ''}: ${b.reason}`, p.invoiceNo ?? p.gatewayOrderId);
   res.json({ payment: row });
@@ -236,6 +239,8 @@ adminGateways.get('/', ah(async (_req, res) => {
     ...s, mock: env.PAYMENTS_MOCK,
     razorpay: { ...s.razorpay, test: { ...s.razorpay.test, ...h('razorpay', 'test') }, live: { ...s.razorpay.live, ...h('razorpay', 'live') } },
     cashfree: { ...s.cashfree, test: { ...s.cashfree.test, ...h('cashfree', 'test') }, live: { ...s.cashfree.live, ...h('cashfree', 'live') } },
+    webhookStatus: await getSetting<Partial<Record<GatewayId, WebhookStatus>>>('webhookStatus', {}),
+    webhookEvents: { razorpay: ['payment.captured', 'payment.failed', 'order.paid', 'refund.processed'] },
     webhooks: { razorpay: `${env.PUBLIC_API_URL.replace(/\/$/, '')}/api/v1/webhooks/razorpay`, cashfree: `${env.PUBLIC_API_URL.replace(/\/$/, '')}/api/v1/webhooks/cashfree` },
   });
 }));
@@ -277,6 +282,29 @@ adminGateways.put('/', ah(async (req, res) => {
   // Never write secret values to the audit log — only what changed.
   await audit(req, 'settings', `Payment settings: ${changed.join(', ') || 'updated'}`, 'payments');
   res.json({ ok: true });
+}));
+
+/**
+ * Sends a signed test webhook to our own public webhook URL, exactly like Razorpay would.
+ * Proves the URL is reachable from the internet and the saved webhook secret matches.
+ */
+adminGateways.post('/razorpay/webhook-test', ah(async (req, res) => {
+  const s = await paymentSettings();
+  const mode = s.razorpay.mode ?? 'test';
+  const secret = (await getSecret(secretKey('razorpay', mode, 'webhookSecret'))) || env.RAZORPAY_WEBHOOK_SECRET;
+  if (!secret) throw badRequest(`Save the ${mode} webhook secret first`);
+  const url = `${env.PUBLIC_API_URL.replace(/\/$/, '')}/api/v1/webhooks/razorpay`;
+  const body = JSON.stringify({ entity: 'event', event: 'filmytalents.webhook_test', payload: {}, created_at: Math.floor(Date.now() / 1000) });
+  let ok = false; let message: string;
+  try {
+    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-razorpay-signature': hmacSha256(secret, body) }, body, signal: AbortSignal.timeout(15_000) });
+    ok = r.ok;
+    message = r.ok ? `Webhook URL works and the ${mode} secret matches.` : r.status === 400 ? 'The server rejected the signature — save the webhook secret again.' : `The webhook URL answered ${r.status}.`;
+  } catch (e) {
+    message = `Couldn’t reach ${url} (${(e as Error).message}). Check PUBLIC_API_URL on the server.`;
+  }
+  await audit(req, 'settings', `Tested Razorpay webhook (${mode}): ${ok ? 'ok' : 'failed'}`, 'payments');
+  res.json({ ok, message, url });
 }));
 
 adminGateways.post('/:gateway/test', ah(async (req, res) => {

@@ -1,8 +1,8 @@
-import { and, eq, inArray, like, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { rewardReferral } from '../referrals/service';
 import { db, schema } from '../../db';
-import type { User } from '../../db/schema';
 import { badRequest, notFound } from '../../lib/errors';
-import { notify, notifyRule } from '../../lib/notify';
+import { notifyRule } from '../../lib/notify';
 import { logger } from '../../lib/logger';
 import { paymentSettings } from './gateways';
 
@@ -71,11 +71,16 @@ export function fy(d = new Date()) {
   return `${y}-${String((y + 1) % 100).padStart(2, '0')}`;
 }
 
-/** Next invoice number like CH-INV-2026-27/00042 (sequential per financial year, as GST requires). */
+/**
+ * Next invoice number like FT-INV-2026-27/00042 — one running serial per financial year, as GST requires.
+ * The serial continues even if the prefix changes mid-year (e.g. old CH-INV-… invoices), so no number repeats.
+ */
 export async function nextInvoiceNo() {
-  const prefix = `${(await paymentSettings()).business.invoicePrefix || 'CH-INV-'}${fy()}/`;
-  const [last] = await db.select({ no: payments.invoiceNo }).from(payments).where(like(payments.invoiceNo, `${prefix}%`)).orderBy(sql`${payments.invoiceNo} DESC`).limit(1);
-  const n = last?.no ? Number(last.no.slice(prefix.length)) + 1 : 1;
+  const year = fy();
+  const prefix = `${(await paymentSettings()).business.invoicePrefix || 'FT-INV-'}${year}/`;
+  const [last] = await db.select({ n: sql<number>`max(cast(split_part(${payments.invoiceNo}, '/', 2) as integer))` }).from(payments)
+    .where(sql`${payments.invoiceNo} like ${`%${year}/%`} and split_part(${payments.invoiceNo}, '/', 2) ~ '^[0-9]+$'`);
+  const n = Number(last?.n ?? 0) + 1;
   return `${prefix}${String(n).padStart(5, '0')}`;
 }
 
@@ -116,22 +121,7 @@ async function activate(p: typeof payments.$inferSelect) {
   await db.update(users).set({ planId: p.planId, planCycle: p.cycle, planUntil: until, bonusDays: 0, autoRenew: true }).where(eq(users.id, u.id));
   if (p.couponCode) await db.update(coupons).set({ used: sql`${coupons.used} + 1` }).where(eq(coupons.code, p.couponCode));
   await notifyRule('payment_receipt', u.id, { amount: rupees(p.amount), invoice: p.invoiceNo, plan: plan?.name }, '/my-plan');
-  await rewardReferrer(u, p.id);
-}
-
-/** First paid plan of a referred member → the person who invited them gets 7 free Pro days. */
-const REFERRAL_DAYS = 7;
-async function rewardReferrer(u: User, paymentId: string) {
-  if (!u.referredById) return;
-  const [{ n }] = await db.select({ n: sql<number>`count(*)`.mapWith(Number) }).from(payments).where(and(eq(payments.userId, u.id), eq(payments.status, 'SUCCESS')));
-  if (n !== 1) return;
-  const ref = await db.query.users.findFirst({ where: eq(users.id, u.referredById) });
-  if (!ref || ref.status !== 'ACTIVE') return;
-  const paid = ref.planId !== 'free' && ref.planUntil && ref.planUntil > new Date();
-  if (paid) await db.update(users).set({ planUntil: new Date(ref.planUntil!.getTime() + REFERRAL_DAYS * 86_400_000) }).where(eq(users.id, ref.id));
-  else await db.update(users).set({ bonusDays: sql`${users.bonusDays} + ${REFERRAL_DAYS}` }).where(eq(users.id, ref.id));
-  await notify(ref.id, 'referral', `You earned ${REFERRAL_DAYS} free Pro days 🎉`, `${u.name || 'Someone you invited'} just went Pro.${paid ? ' We added the days to your plan.' : ' They will be added when you go Pro.'}`, '/my-plan');
-  logger.info({ referrer: ref.id, paymentId }, 'referral reward');
+  await rewardReferral(p, u).catch((e) => logger.error({ err: e, paymentId: p.id }, 'referral reward failed'));
 }
 
 export async function markFailed(paymentId: string, reason: string) {

@@ -44,12 +44,19 @@ describe('admin castings', () => {
   it('creates live casting with roles and alerts matching members', async () => {
     const r = await api().post('/api/v1/admin/castings').set(auth(admin.token)).send({ ...base, status: 'LIVE' });
     expect(r.status).toBe(201);
-    expect(r.body.casting.code).toMatch(/^CH-\d+/);
+    expect(r.body.casting.code).toMatch(/^FT-\d+/);
     expect(r.body.casting.roles).toHaveLength(2);
     expect(r.body.alerted).toBeGreaterThanOrEqual(2);
     id = r.body.casting.id; code = r.body.casting.code;
     const n = await db.select().from(schema.notifications).where(eq(schema.notifications.userId, free1.user.id));
     expect(n.some((x) => x.type === 'casting_match')).toBe(true);
+  });
+
+  it('old CH- casting links still open (renamed to FT-)', async () => {
+    const old = code.replace(/^FT-/, 'CH-');
+    const r = await api().get(`/api/v1/castings/${old}`);
+    expect(r.status).toBe(200);
+    expect(r.body.casting.code).toBe(code);
   });
 
   it('blocks castings asking for money', async () => {

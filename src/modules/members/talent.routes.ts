@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { memberCode } from '../../lib/codes';
 import { and, arrayOverlaps, asc, count, desc, eq, gte, ilike, isNotNull, lte, ne, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, schema } from '../../db';
@@ -79,7 +80,7 @@ router.get('/', optionalMember, ah(async (req, res) => {
 }));
 
 async function byCode(code: string, viewer?: User) {
-  const u = await db.query.users.findFirst({ where: eq(users.code, code.toUpperCase()) });
+  const u = await db.query.users.findFirst({ where: eq(users.code, memberCode(code)) });
   if (!u || u.status === 'DELETED' || u.status === 'BANNED') throw notFound('Profile');
   if (viewer && viewer.id !== u.id) {
     const b = await db.query.blocks.findFirst({ where: or(and(eq(blocks.blockerId, viewer.id), eq(blocks.blockedId, u.id)), and(eq(blocks.blockerId, u.id), eq(blocks.blockedId, viewer.id))) });
@@ -162,7 +163,7 @@ router.post('/:code/block', requireMember, ah(async (req, res) => {
 }));
 
 router.delete('/:code/block', requireMember, ah(async (req, res) => {
-  const u = await db.query.users.findFirst({ where: eq(users.code, req.params.code.toUpperCase()), columns: { id: true } });
+  const u = await db.query.users.findFirst({ where: eq(users.code, memberCode(req.params.code)), columns: { id: true } });
   if (!u) throw notFound('Profile');
   await db.delete(blocks).where(and(eq(blocks.blockerId, req.user!.id), eq(blocks.blockedId, u.id)));
   res.json({ blocked: false });

@@ -6,12 +6,53 @@ import multer from 'multer';
 import type { Request } from 'express';
 import { env } from '../config/env';
 import { badRequest } from './errors';
+import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 /**
- * File storage. Files are saved on the server disk under UPLOAD_DIR and served at /uploads/…
- * To move to S3 / Cloudflare R2 later, only saveFile() and removeFile() need to change.
+ * File storage.
+ *  - STORAGE_DRIVER=local → files on the server disk under UPLOAD_DIR, served at /uploads/…
+ *  - STORAGE_DRIVER=s3    → files in an S3 bucket (AWS S3, or Cloudflare R2 / any S3-compatible store).
+ *    Public files (photos, videos, posts) load straight from the bucket / CloudFront (S3_PUBLIC_URL).
+ *    ID documents (kyc/…) stay PRIVATE in the bucket; the API hands out 10-minute signed links only.
+ * Object keys are the same in both drivers ("avatars/<user>/<uuid>.jpg"), so moving files is a plain copy.
  */
 const root = () => path.resolve(env.UPLOAD_DIR);
+export const usingS3 = () => env.STORAGE_DRIVER === 's3';
+
+let s3client: S3Client | null = null;
+export function s3(): S3Client {
+  if (!s3client) {
+    s3client = new S3Client({
+      region: env.S3_REGION || 'auto',
+      ...(env.S3_ENDPOINT ? { endpoint: env.S3_ENDPOINT } : {}),
+      forcePathStyle: env.S3_FORCE_PATH_STYLE,
+      ...(env.S3_ACCESS_KEY_ID ? { credentials: { accessKeyId: env.S3_ACCESS_KEY_ID, secretAccessKey: env.S3_SECRET_ACCESS_KEY } } : {}),
+    });
+  }
+  return s3client;
+}
+/** Base URL that public objects are served from (no trailing slash). */
+export function s3PublicBase(): string {
+  if (env.S3_PUBLIC_URL) return env.S3_PUBLIC_URL.replace(/\/$/, '');
+  if (env.S3_ENDPOINT) return `${env.S3_ENDPOINT.replace(/\/$/, '')}/${env.S3_BUCKET}`;
+  return `https://${env.S3_BUCKET}.s3.${env.S3_REGION}.amazonaws.com`;
+}
+const apiUploads = () => `${env.PUBLIC_API_URL.replace(/\/$/, '')}/uploads`;
+
+/** Object key for a URL we created ("avatars/<user>/<file>"), or null if the URL is not ours. */
+export function keyFromUrl(url: string): string | null {
+  const clean = url.split('?')[0];
+  if (usingS3() && clean.startsWith(s3PublicBase() + '/')) return decodeURIComponent(clean.slice(s3PublicBase().length + 1));
+  const i = clean.indexOf('/uploads/');
+  return i < 0 ? null : decodeURIComponent(clean.slice(i + '/uploads/'.length));
+}
+const safeKey = (k: string) => !!k && !k.includes('..') && !k.startsWith('/') && !k.includes('\\');
+
+/** A short-lived link to a private object (used for ID documents on S3). */
+export async function presignedGet(key: string, seconds = 300) {
+  return getSignedUrl(s3(), new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: key }), { expiresIn: seconds });
+}
 
 /* ---------- Private files (ID / KYC documents) ----------
  * Files under /uploads/kyc/ are NOT public. The API only hands out links signed with SECRETS_KEY
@@ -80,21 +121,50 @@ export async function saveFile(file: Express.Multer.File | undefined, kind: File
     const mb = kind === 'video' ? (u.maxVideoMb ?? env.MAX_VIDEO_MB) : (u.maxPhotoMb ?? env.MAX_PHOTO_MB);
     if (file.size > mb * 1024 * 1024) throw badRequest(`${kind === 'video' ? 'Videos' : 'Photos'} can be up to ${mb} MB`);
   }
+  const name = `${randomUUID()}${ext}`;
+  const key = `${folder}/${name}`;
+  const isPrivate = folder.startsWith('kyc/');
+  if (usingS3()) {
+    await s3().send(new PutObjectCommand({
+      Bucket: env.S3_BUCKET, Key: key, Body: file.buffer, ContentType: file.mimetype,
+      CacheControl: isPrivate ? 'private, no-store' : 'public, max-age=31536000, immutable',
+    }));
+    // Private files keep an API URL: the API checks the signature, then redirects to a presigned S3 link.
+    return isPrivate ? `${apiUploads()}/${key}` : `${s3PublicBase()}/${key}`;
+  }
   const dir = path.join(root(), folder);
   await fs.promises.mkdir(dir, { recursive: true });
-  const name = `${randomUUID()}${ext}`;
   await fs.promises.writeFile(path.join(dir, name), file.buffer);
-  return `${env.PUBLIC_API_URL.replace(/\/$/, '')}/uploads/${folder}/${name}`;
+  return `${apiUploads()}/${key}`;
 }
 
 /** Deletes a file we stored earlier. Ignores URLs that aren't ours. */
+/** Deletes every file under a top-level folder (e.g. "avatars"), in S3 and on disk. Returns how many S3 files were removed. */
+export async function removeFolder(folder: string) {
+  if (!/^[a-z0-9-]+$/.test(folder)) throw new Error(`Bad folder name: ${folder}`);
+  let removed = 0;
+  if (usingS3()) {
+    let token: string | undefined;
+    do {
+      const page = await s3().send(new ListObjectsV2Command({ Bucket: env.S3_BUCKET, Prefix: `${folder}/`, ContinuationToken: token }));
+      const keys = (page.Contents ?? []).map((o) => ({ Key: o.Key! }));
+      if (keys.length) { await s3().send(new DeleteObjectsCommand({ Bucket: env.S3_BUCKET, Delete: { Objects: keys, Quiet: true } })); removed += keys.length; }
+      token = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (token);
+  }
+  await fs.promises.rm(path.join(root(), folder), { recursive: true, force: true });
+  return removed;
+}
+
 export async function removeFile(url: string | null | undefined) {
   if (!url) return;
-  const marker = '/uploads/';
-  const i = url.indexOf(marker);
-  if (i < 0) return;
-  const rel = url.slice(i + marker.length);
-  const full = path.resolve(root(), rel);
+  const key = keyFromUrl(url);
+  if (!key || !safeKey(key)) return;
+  if (usingS3()) {
+    await s3().send(new DeleteObjectCommand({ Bucket: env.S3_BUCKET, Key: key })).catch(() => undefined);
+  }
+  // Also clear a copy on disk (files uploaded before the move to S3).
+  const full = path.resolve(root(), key);
   if (!full.startsWith(root() + path.sep)) return;
   await fs.promises.unlink(full).catch(() => undefined);
 }

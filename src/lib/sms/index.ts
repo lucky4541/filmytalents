@@ -7,7 +7,7 @@ export interface SmsResult { ok: boolean; provider: string; ref?: string; error?
 /** Indian 10-digit number from +91XXXXXXXXXX. */
 const ten = (phone: string) => phone.replace(/\D/g, '').slice(-10);
 
-export interface SmsSettings { provider?: 'dummy' | 'fast2sms'; route?: 'otp' | 'dlt' | 'q'; senderId?: string; templateId?: string }
+export interface SmsSettings { provider?: 'dummy' | 'fast2sms' | 'firebase'; route?: 'otp' | 'dlt' | 'q'; senderId?: string; templateId?: string }
 
 /** SMS settings from Admin → Settings → SMS, falling back to .env. */
 export async function smsConfig() {
@@ -21,7 +21,7 @@ export async function smsConfig() {
 }
 
 /** Picks the provider from settings (admin panel) or .env. */
-export async function provider(): Promise<'dummy' | 'fast2sms'> {
+export async function provider(): Promise<'dummy' | 'fast2sms' | 'firebase'> {
   return (await smsConfig()).provider;
 }
 

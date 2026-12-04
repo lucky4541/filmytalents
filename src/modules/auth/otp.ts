@@ -5,6 +5,7 @@ import { env, isProd } from '../../config/env';
 import { hmacSha256, safeEqual } from '../../lib/crypto';
 import { badRequest, tooMany } from '../../lib/errors';
 import { provider, sendOtpSms } from '../../lib/sms';
+import { firebaseClientConfig, verifyFirebasePhone } from '../../lib/firebase';
 
 const { otpCodes } = schema;
 type Purpose = 'LOGIN' | 'CHANGE_PHONE' | 'REGISTER' | 'RESET_PASSWORD';
@@ -22,7 +23,10 @@ export async function sendOtp(phone: string, purpose: Purpose, ip?: string) {
   const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(otpCodes).where(and(eq(otpCodes.phone, phone), gt(otpCodes.createdAt, new Date(Date.now() - 86_400_000))));
   if (n >= env.OTP_MAX_PER_DAY) throw tooMany('Too many codes requested today. Please try again tomorrow or contact support.');
 
-  const dummy = (await provider()) === 'dummy';
+  const via = await provider();
+  // Firebase sends the SMS from the member's browser; we only hand over the (public) web config.
+  if (via === 'firebase') return { sent: true, provider: 'firebase', firebase: await firebaseClientConfig(), expiresIn: 300, resendIn: env.OTP_RESEND_SECONDS, length: 6 };
+  const dummy = via === 'dummy';
   const code = dummy ? env.DUMMY_OTP_CODE : String(randomInt(10 ** (env.OTP_LENGTH - 1), 10 ** env.OTP_LENGTH));
   const result = await sendOtpSms(phone, code);
   if (!result.ok) throw badRequest(`We couldn’t send the SMS right now (${result.error ?? 'unknown error'}). Please try again.`);
@@ -43,7 +47,8 @@ export async function sendOtp(phone: string, purpose: Purpose, ip?: string) {
 }
 
 /** Checks a code. Throws a friendly error when wrong, expired or tried too often. */
-export async function verifyOtp(phone: string, code: string, purpose: Purpose) {
+export async function verifyOtp(phone: string, code: string, purpose: Purpose, firebaseToken?: string) {
+  if ((await provider()) === 'firebase') return verifyFirebasePhone(firebaseToken, phone);
   const row = await db.query.otpCodes.findFirst({ where: and(eq(otpCodes.phone, phone), eq(otpCodes.purpose, purpose), isNull(otpCodes.consumedAt)), orderBy: desc(otpCodes.createdAt) });
   if (!row) throw badRequest('Please request a new code');
   if (row.expiresAt < new Date()) throw badRequest('This code has expired. Please request a new one.');

@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { db, schema } from '../../db';
 import { ah, parse } from '../../lib/http';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors';
-import { normalizePhone, nextMemberCode, randomCode } from '../../lib/codes';
+import { normalizePhone, nextMemberCode, randomCode, looksLikeMemberCode, memberCode } from '../../lib/codes';
 import { getSetting } from '../../lib/settings';
 import { meUser } from '../../lib/serialize';
 import { requireMember } from '../../middleware/auth';
@@ -27,6 +27,8 @@ const passwordField = z.string({ required_error: 'Choose a password' })
   .max(72, 'Use at most 72 characters')
   .refine((v) => /[A-Za-z]/.test(v) && /\d/.test(v), 'Use letters and at least one number');
 const codeField = z.string().regex(/^\d{4,6}$/, 'Enter the code from the SMS');
+/** Firebase ID token when OTP is sent through Firebase (Admin → Settings → Login & SMS). */
+const firebaseToken = z.string().max(4096).optional();
 
 const newMemberDefaults = {
   prefs: { whatsapp: true, push: true, email: true, sms: false, newCastings: true, appUpdates: true, offers: false, weeklyDigest: true },
@@ -63,14 +65,14 @@ router.post('/register/otp', authLimiter, ah(async (req, res) => {
 /** Step 2 of sign-up: check the code, create the account with the password, and log in. */
 router.post('/register', authLimiter, ah(async (req, res) => {
   const b = parse(z.object({
-    phone: phoneField, code: codeField, password: passwordField,
+    phone: phoneField, code: codeField, firebaseToken, password: passwordField,
     name: z.string().trim().max(80).optional(), email: z.string().trim().email('Enter a valid email').max(120).optional().or(z.literal('')),
     referralCode: z.string().max(20).optional(),
   }), req.body);
   const existing = await db.query.users.findFirst({ where: eq(users.phone, b.phone) });
   assertOpen(existing);
   if (existing?.passwordHash) throw conflict('This number is already registered. Log in, or use “Forgot password”.');
-  await verifyOtp(b.phone, b.code, 'REGISTER');
+  await verifyOtp(b.phone, b.code, 'REGISTER', b.firebaseToken);
 
   const passwordHash = await bcrypt.hash(b.password, 10);
   let user;
@@ -94,7 +96,7 @@ async function findByIdentifier(raw: string) {
   const v = raw.trim();
   const phone = normalizePhone(v);
   if (phone) return db.query.users.findFirst({ where: eq(users.phone, phone) });
-  if (/^CH\d{4,}$/i.test(v)) return db.query.users.findFirst({ where: eq(users.code, v.toUpperCase()) });
+  if (looksLikeMemberCode(v)) return db.query.users.findFirst({ where: eq(users.code, memberCode(v)) });
   if (v.includes('@')) {
     // Email isn't unique across members, so it only works when exactly one account uses it.
     const rows = await db.select().from(users).where(and(sql`lower(${users.email}) = ${v.toLowerCase()}`, ne(users.status, 'DELETED'))).limit(2);
@@ -130,11 +132,11 @@ router.post('/password/otp', authLimiter, ah(async (req, res) => {
 }));
 
 router.post('/password/reset', authLimiter, ah(async (req, res) => {
-  const b = parse(z.object({ phone: phoneField, code: codeField, password: passwordField }), req.body);
+  const b = parse(z.object({ phone: phoneField, code: codeField, firebaseToken, password: passwordField }), req.body);
   const user = await db.query.users.findFirst({ where: eq(users.phone, b.phone) });
   if (!user) throw notFound('Account with this number');
   assertOpen(user);
-  await verifyOtp(b.phone, b.code, 'RESET_PASSWORD');
+  await verifyOtp(b.phone, b.code, 'RESET_PASSWORD', b.firebaseToken);
   await db.update(users).set({ passwordHash: await bcrypt.hash(b.password, 10), passwordSetAt: new Date(), phoneVerifiedAt: user.phoneVerifiedAt ?? new Date() }).where(eq(users.id, user.id));
   // A new password signs out every other device.
   await revokeAllFor('member', user.id);

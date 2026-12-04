@@ -8,7 +8,8 @@ import { audit } from '../../lib/audit';
 import { getSetting, secretHints, setSecret, setSetting } from '../../lib/settings';
 import { normalizePhone } from '../../lib/codes';
 import { fast2smsBalance, sendTextSms, smsConfig } from '../../lib/sms';
-import { isProd } from '../../config/env';
+import { env, isProd } from '../../config/env';
+import { launchPreviewKey } from './site.routes';
 import { requireAdmin, requirePerm } from '../../middleware/auth';
 import { catalogue } from './site.routes';
 import { runJobs } from '../../jobs';
@@ -22,14 +23,16 @@ adminSettings.use(requireAdmin, requirePerm('settings'));
 
 /** Editable settings groups and what they may contain. Payments live at /admin/settings/payments. */
 const GROUPS = {
-  general: z.object({ platformName: z.string().max(60), supportEmail: z.string().email(), whatsapp: z.string().max(20), instagram: z.string().max(60), youtube: z.string().max(60), logo: z.string().max(500), favicon: z.string().max(500) }).partial(),
+  general: z.object({ platformName: z.string().max(60), supportEmail: z.string().email(), whatsapp: z.string().max(20), instagram: z.string().max(200), youtube: z.string().max(200), facebook: z.string().max(200), linkedin: z.string().max(200), logo: z.string().max(500), favicon: z.string().max(500) }).partial(),
   uploads: z.object({ maxPhotoMb: z.number().min(1).max(25), maxVideoMb: z.number().min(5).max(200), maxVideoSec: z.number().min(10).max(600), photosPerPost: z.number().int().min(1).max(10) }).partial(),
   features: z.object({ community: z.boolean(), videoPosts: z.boolean(), follows: z.boolean(), chat: z.boolean(), earlyAccess: z.boolean(), signups: z.boolean(), memberCastings: z.boolean() }).partial(),
   chat: z.object({ dailyLimit: z.number().int().min(1).max(1000), blockPhoneNumbers: z.boolean(), blockedWords: z.string().max(2000) }).partial(),
   maintenance: z.object({ enabled: z.boolean(), message: z.string().max(300) }).partial(),
+  launch: z.object({ enabled: z.boolean(), launchAt: z.string().datetime({ offset: true }).nullable(), title: z.string().max(80), message: z.string().max(300) }).partial(),
+  firebase: z.object({ apiKey: z.string().trim().max(100), authDomain: z.string().trim().max(200), projectId: z.string().trim().regex(/^$|^[a-z0-9-]{4,40}$/, 'Project ID is lowercase letters, numbers and dashes'), appId: z.string().trim().max(100), messagingSenderId: z.string().trim().max(40) }).partial(),
   legal: z.object({ terms: z.string().max(50_000), privacy: z.string().max(50_000), refund: z.string().max(20_000), childSafety: z.string().max(20_000) }).partial(),
   security: z.object({ sessionTimeoutMin: z.number().int().min(5).max(1440), ipAllowlist: z.string().max(2000), loginAlerts: z.boolean() }).partial(),
-  sms: z.object({ provider: z.enum(['dummy', 'fast2sms']), route: z.enum(['otp', 'dlt', 'q']), senderId: z.string().max(10), templateId: z.string().max(40) }).partial(),
+  sms: z.object({ provider: z.enum(['dummy', 'fast2sms', 'firebase']), route: z.enum(['otp', 'dlt', 'q']), senderId: z.string().max(10), templateId: z.string().max(40) }).partial(),
 } as const;
 type Group = keyof typeof GROUPS;
 
@@ -37,8 +40,9 @@ adminSettings.get('/', ah(async (_req, res) => {
   const out: Record<string, unknown> = {};
   for (const k of Object.keys(GROUPS)) out[k] = await getSetting(k, {});
   out.sms = { ...(out.sms as object), ...(await smsConfig()) };
+  out.launch = { ...(out.launch as object), previewKey: undefined };
   const hints = await secretHints();
-  res.json({ ...out, secrets: { fast2smsApiKey: hints['fast2sms.apiKey'] ?? null } });
+  res.json({ ...out, appUrl: env.PUBLIC_APP_URL.replace(/\/$/, ''), launchPreviewKey: await launchPreviewKey(), secrets: { fast2smsApiKey: hints['fast2sms.apiKey'] ?? null } });
 }));
 
 adminSettings.put('/:group', ah(async (req, res) => {
@@ -47,6 +51,10 @@ adminSettings.put('/:group', ah(async (req, res) => {
   const body = parse(GROUPS[group], req.body) as Record<string, unknown>;
   if (group === 'sms') {
     if (body.provider === 'dummy' && isProd) throw badRequest('Dummy OTP can’t be turned on in production — anyone could log in with the dummy code.');
+    if (body.provider === 'firebase') {
+      const fb = await getSetting<{ apiKey?: string; projectId?: string }>('firebase', {});
+      if (!fb.apiKey || !fb.projectId) throw badRequest('Save the Firebase API key and project ID first');
+    }
     if (body.provider === 'fast2sms' && !(await secretHints())['fast2sms.apiKey'] && !process.env.FAST2SMS_API_KEY) throw badRequest('Add the Fast2SMS API key first');
     if (body.route === 'dlt' && (!body.senderId || !body.templateId)) {
       const cur = await smsConfig();
@@ -58,6 +66,7 @@ adminSettings.put('/:group', ah(async (req, res) => {
     if (bad) throw badRequest(`“${bad}” is not an IP address`);
     if (!body.ipAllowlist.split(/[\s,]+/).includes(req.ip ?? '')) throw badRequest(`Add your own IP (${req.ip}) or you will lock yourself out`);
   }
+  if (group === 'launch' && body.enabled && typeof body.launchAt === 'string' && Date.parse(body.launchAt) <= Date.now()) throw badRequest('Pick a launch time in the future, or turn the launch screen off to open the site now.');
   const cur = await getSetting<Record<string, unknown>>(group, {});
   const next = { ...cur, ...body };
   await setSetting(group, next, req.admin!.name);

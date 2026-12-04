@@ -151,7 +151,7 @@ router.post('/', ah(async (req, res) => {
   await assertSafeCasting(body, false);
   if (body.status === 'SCHEDULED' && (!body.publishAt || body.publishAt <= new Date())) throw badRequest('Pick a future publish time');
   const { roles, status, ...data } = body;
-  const [c] = await db.insert(castings).values({ ...data, code: await nextCastingCode('CH'), status: status === 'LIVE' ? 'DRAFT' : status, createdByAdminId: req.admin!.id }).returning();
+  const [c] = await db.insert(castings).values({ ...data, code: await nextCastingCode('FT'), status: status === 'LIVE' ? 'DRAFT' : status, createdByAdminId: req.admin!.id }).returning();
   try { await saveRoles(c.id, roles); } catch (e) { await db.delete(castings).where(eq(castings.id, c.id)); throw e; }
   let alerted = 0;
   if (status === 'LIVE') alerted = (await goLive(c)).alerted;
@@ -199,7 +199,7 @@ router.post('/:id/duplicate', ah(async (req, res) => {
   const c = await load(req.params.id);
   const roles = await db.select().from(castingRoles).where(eq(castingRoles.castingId, c.id));
   const { id: _id, code: _code, createdAt: _ca, updatedAt: _ua, views: _v, publishedAt: _p, ...rest } = c;
-  const [copy] = await db.insert(castings).values({ ...rest, code: await nextCastingCode('CH'), title: `${c.title} (copy)`, status: 'DRAFT', postedByUserId: null, createdByAdminId: req.admin!.id, reviewNote: '' }).returning();
+  const [copy] = await db.insert(castings).values({ ...rest, code: await nextCastingCode('FT'), title: `${c.title} (copy)`, status: 'DRAFT', postedByUserId: null, createdByAdminId: req.admin!.id, reviewNote: '' }).returning();
   if (roles.length) await db.insert(castingRoles).values(roles.map(({ id: _rid, castingId: _cid, ...r }) => ({ ...r, castingId: copy.id })));
   await audit(req, 'castings', 'Duplicated casting', `${c.code} → ${copy.code}`);
   res.status(201).json({ casting: await full(copy) });

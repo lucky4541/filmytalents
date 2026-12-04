@@ -96,6 +96,10 @@ export const users = pgTable('users', {
   referralCode: text('referral_code').notNull().unique(),
   referredById: text('referred_by_id'),
   bonusDays: integer('bonus_days').notNull().default(0),
+  /** Custom referral terms for this member (null = the default from Admin → Referrals). */
+  referralTerms: jsonb('referral_terms').$type<ReferralTerms | null>(),
+  /** UPI ID where this member wants referral commission paid. */
+  payoutUpi: text('payout_upi'),
   prefs: jsonb('prefs').$type<Record<string, boolean>>().notNull().default({}),
   privacy: jsonb('privacy').$type<Record<string, boolean>>().notNull().default({}),
   profileViews: integer('profile_views').notNull().default(0),
@@ -335,6 +339,29 @@ export const shareItems = pgTable('share_items', {
 }, (t) => [primaryKey({ columns: [t.shareId, t.applicationId] })]);
 
 /* ============================== Payments ============================== */
+/* ---------- Referral commission ----------
+ * One row per reward: created only when a referred member pays for a premium plan.
+ * EARNED → (admin pays it) PAID, or CANCELLED (e.g. the payment was refunded). */
+export type ReferralTerms = { type: 'percent' | 'fixed' | 'days'; value: number; on: 'first' | 'every' };
+export const referralRewardStatus = pgEnum('referral_reward_status', ['EARNED', 'PAID', 'CANCELLED']);
+export const referralRewards = pgTable('referral_rewards', {
+  id: id(),
+  referrerId: text('referrer_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  referredId: text('referred_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  paymentId: text('payment_id').notNull().references(() => payments.id, { onDelete: 'cascade' }),
+  kind: text('kind').notNull(), // 'CASH' (paise) | 'DAYS' (free Pro days)
+  amount: integer('amount').notNull().default(0), // paise, for CASH
+  days: integer('days').notNull().default(0), // for DAYS
+  basis: integer('basis').notNull().default(0), // payment value the commission was worked out on (paise, excl. GST)
+  terms: jsonb('terms').$type<ReferralTerms>().notNull(),
+  status: referralRewardStatus('status').notNull().default('EARNED'),
+  note: text('note').notNull().default(''),
+  paidAt: ts('paid_at'),
+  paidRef: text('paid_ref').notNull().default(''),
+  paidBy: text('paid_by'),
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex('referral_rewards_payment_uq').on(t.paymentId), index('referral_rewards_referrer_idx').on(t.referrerId, t.status)]);
+
 export const coupons = pgTable('coupons', {
   id: id(),
   code: text('code').notNull().unique(),

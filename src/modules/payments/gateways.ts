@@ -1,5 +1,5 @@
 import { env } from '../../config/env';
-import { getSecret, getSetting } from '../../lib/settings';
+import { getSecret, getSetting, setSetting } from '../../lib/settings';
 import { hmacSha256, safeEqual } from '../../lib/crypto';
 import { HttpError, badRequest } from '../../lib/errors';
 import { logger } from '../../lib/logger';
@@ -35,7 +35,7 @@ export async function paymentSettings(): Promise<PaymentSettings> {
     fallback: s.fallback ?? true,
     razorpay: { enabled: true, mode: 'test', ...(s.razorpay ?? {}) },
     cashfree: { enabled: false, mode: env.CASHFREE_ENV === 'production' ? 'live' : 'test', ...(s.cashfree ?? {}) },
-    business: { legalName: 'FilmyTalents', gstin: '', invoicePrefix: 'CH-INV-', address: '', sac: '998439', state: 'Telangana', ...(s.business ?? {}) },
+    business: { legalName: 'FilmyTalents', gstin: '', invoicePrefix: 'FT-INV-', address: '', sac: '998439', state: 'Telangana', ...(s.business ?? {}) },
   };
 }
 
@@ -175,11 +175,34 @@ export async function testConnection(g: GatewayId): Promise<{ ok: boolean; messa
 
 /* ============================ Webhooks ============================ */
 
-export async function verifyRazorpayWebhook(raw: Buffer, signature: string | undefined) {
-  if (!signature) return false;
-  const c = await credsFor('razorpay');
-  if (!c.webhookSecret) return false;
-  return safeEqual(hmacSha256(c.webhookSecret, raw.toString('utf8')), signature);
+/**
+ * Checks a Razorpay webhook signature. Tries the webhook secret of the active mode first, then the other mode,
+ * so test webhooks still pass while you switch to live (they just won't match any live payment).
+ * Returns the mode whose secret matched, or null.
+ */
+export async function verifyRazorpayWebhook(raw: Buffer, signature: string | undefined): Promise<Mode | null> {
+  if (!signature) return null;
+  const s = await paymentSettings();
+  const active = s.razorpay.mode ?? 'test';
+  for (const mode of [active, active === 'live' ? 'test' : 'live'] as Mode[]) {
+    const secret = (await getSecret(secretKey('razorpay', mode, 'webhookSecret'))) || (mode === active ? env.RAZORPAY_WEBHOOK_SECRET : '');
+    if (secret && safeEqual(hmacSha256(secret, raw.toString('utf8')), signature)) return mode;
+  }
+  return null;
+}
+
+/** Last webhook seen per gateway — shown in Admin → Settings → Payment gateways so you know Razorpay can reach the server. */
+export interface WebhookStatus { lastOkAt?: string; lastEvent?: string; lastMode?: Mode; lastFailAt?: string; lastError?: string; okCount?: number; failCount?: number }
+export async function recordWebhook(g: GatewayId, r: { ok: true; event: string; mode?: Mode } | { ok: false; error: string }) {
+  try {
+    const all = await getSetting<Partial<Record<GatewayId, WebhookStatus>>>('webhookStatus', {});
+    const cur = all[g] ?? {};
+    const now = new Date().toISOString();
+    all[g] = r.ok
+      ? { ...cur, lastOkAt: now, lastEvent: r.event, lastMode: r.mode, okCount: (cur.okCount ?? 0) + 1 }
+      : { ...cur, lastFailAt: now, lastError: r.error, failCount: (cur.failCount ?? 0) + 1 };
+    await setSetting('webhookStatus', all, 'webhook');
+  } catch (e) { logger.warn({ err: e }, 'could not record webhook status'); }
 }
 
 export async function verifyCashfreeWebhook(raw: Buffer, signature: string | undefined, timestamp: string | undefined) {

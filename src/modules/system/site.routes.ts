@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { db, schema } from '../../db';
 import { ah } from '../../lib/http';
-import { getSetting } from '../../lib/settings';
+import { randomBytes } from 'node:crypto';
+import { getSetting, setSetting } from '../../lib/settings';
 import { isPaid, optionalMember } from '../../middleware/auth';
 import { publicUser } from '../../lib/serialize';
 import { publicCasting, rolesFor } from '../castings/service';
@@ -17,6 +18,27 @@ export async function catalogue(activeOnly = true) {
   return out;
 }
 
+export type LaunchSetting = { enabled?: boolean; launchAt?: string | null; title?: string; message?: string; previewKey?: string };
+
+/** Secret key that lets the team open the real site while the launch screen is up (Admin → Settings → Launch screen → Preview). */
+export async function launchPreviewKey() {
+  const l = await getSetting<LaunchSetting>('launch', {});
+  if (l.previewKey) return l.previewKey;
+  const key = randomBytes(12).toString('base64url');
+  await setSetting('launch', { ...l, previewKey: key }, 'system');
+  return key;
+}
+
+/** What the member app needs to decide whether to show the launch countdown. Opens by itself once launchAt passes. */
+export async function launchStatus(preview?: unknown) {
+  const l = await getSetting<LaunchSetting>('launch', {});
+  const now = Date.now();
+  const at = l.launchAt ? Date.parse(l.launchAt) : NaN;
+  const waiting = !!l.enabled && (Number.isNaN(at) || at > now);
+  const previewing = waiting && typeof preview === 'string' && !!l.previewKey && preview === l.previewKey;
+  return { active: waiting && !previewing, preview: previewing, launchAt: Number.isNaN(at) ? null : new Date(at).toISOString(), title: l.title ?? '', message: l.message ?? '', serverNow: new Date(now).toISOString() };
+}
+
 type Banner = { id: string; audience?: string; startsAt?: string | null; endsAt?: string | null; active?: boolean };
 
 /**
@@ -26,7 +48,7 @@ type Banner = { id: string; audience?: string; startsAt?: string | null; endsAt?
 export const site = Router();
 
 site.get('/', optionalMember, ah(async (req, res) => {
-  const [general, features, home, maintenance, legal, uploads, lists] = await Promise.all([
+  const [general, features, home, maintenance, legal, uploads, lists, launch] = await Promise.all([
     getSetting<Record<string, unknown>>('general', {}),
     getSetting<Record<string, boolean>>('features', {}),
     getSetting<{ banners?: Banner[]; featuredCastings?: string[]; featuredTalent?: string[]; [k: string]: unknown }>('home', {}),
@@ -34,6 +56,7 @@ site.get('/', optionalMember, ah(async (req, res) => {
     getSetting<Record<string, string>>('legal', {}),
     getSetting<Record<string, number>>('uploads', {}),
     catalogue(),
+    launchStatus(req.query.preview),
   ]);
   const who = !req.user ? 'visitors' : isPaid(req.user) ? 'paid' : 'free';
   const now = Date.now();
@@ -47,11 +70,14 @@ site.get('/', optionalMember, ah(async (req, res) => {
   const latestRoles = await rolesFor(latest.map((c) => c.id));
 
   res.json({
-    general, features, maintenance, legal, uploads, catalogue: lists,
+    general, features, maintenance, launch, legal, uploads, catalogue: lists,
     home: { ...home, banners, featuredCastings: fc.map((c) => publicCasting(c, roles.get(c.id) ?? [], req.user)), featuredTalent: ft.map(publicUser), latestCastings: latest.map((c) => publicCasting(c, latestRoles.get(c.id) ?? [], req.user)) },
     viewer: who,
   });
 }));
+
+/** Small, fast check used by the launch countdown screen. */
+site.get('/launch', ah(async (req, res) => { res.json(await launchStatus(req.query.preview)); }));
 
 site.get('/catalogue', ah(async (_req, res) => { res.json(await catalogue()); }));
 site.get('/legal/:key', ah(async (req, res) => {

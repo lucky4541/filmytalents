@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { memberCode } from '../../lib/codes';
 import { and, count, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, schema } from '../../db';
@@ -79,7 +80,7 @@ router.post('/start', ah(async (req, res) => {
   const s = await chatSettings();
   if (!s.enabled) throw forbidden('Chat is paused right now');
   const { code } = parse(z.object({ code: z.string().min(3).max(20) }), req.body);
-  const to = await db.query.users.findFirst({ where: eq(users.code, code.toUpperCase()) });
+  const to = await db.query.users.findFirst({ where: eq(users.code, memberCode(code)) });
   if (!to || to.id === me.id) throw notFound('Member');
   const why = canReceive(to);
   if (why) throw forbidden(why);

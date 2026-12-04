@@ -34,7 +34,7 @@ describe('member registration (OTP) and password login', () => {
     const ok = await api().post('/api/v1/auth/register').send({ phone: p, code: '123456', password: TEST_PASSWORD, name: 'Priya Sharma' });
     expect(ok.status).toBe(201);
     expect(ok.body.isNewUser).toBe(true);
-    expect(ok.body.user.code).toMatch(/^CH\d{5}$/);
+    expect(ok.body.user.code).toMatch(/^FTS\d{5}$/);
     expect(ok.body.user.name).toBe('Priya Sharma');
     expect(ok.body.user.hasPassword).toBe(true);
     expect(ok.body.user.plan.isPaid).toBe(false);
@@ -51,6 +51,10 @@ describe('member registration (OTP) and password login', () => {
     expect(byPhone.body.user.id).toBe(m.user.id);
     const byCode = await api().post('/api/v1/auth/login').send({ identifier: m.user.code.toLowerCase(), password: TEST_PASSWORD });
     expect(byCode.status).toBe(200);
+    // Old member IDs (CH50231, before the FTS prefix) still work for login and profile links
+    const oldId = m.user.code.replace(/^FTS/, 'CH');
+    expect((await api().post('/api/v1/auth/login').send({ identifier: oldId, password: TEST_PASSWORD })).status).toBe(200);
+    expect((await api().get(`/api/v1/talent/${oldId}`)).status).not.toBe(404);
     const wrong = await api().post('/api/v1/auth/login').send({ identifier: m.phone, password: 'Wrong12345' });
     expect(wrong.status).toBe(400);
     expect(wrong.body.error.message).toMatch(/Wrong mobile number/);
@@ -105,14 +109,14 @@ describe('member registration (OTP) and password login', () => {
 
 describe('admin login (email + password only)', () => {
   it('logs in with the seeded admin', async () => {
-    const r = await api().post('/api/v1/admin/auth/login').send({ email: 'ADMIN@castinghub.in', password: 'admin123' });
+    const r = await api().post('/api/v1/admin/auth/login').send({ email: 'ADMIN@filmytalents.com', password: 'admin123' });
     expect(r.status).toBe(200);
     expect(r.body.admin.role).toBe('Super Admin');
     expect(r.body.permissions).toEqual(['*']);
   });
 
   it('wrong password is rejected; a member token cannot open admin routes', async () => {
-    const r = await api().post('/api/v1/admin/auth/login').send({ email: 'admin@castinghub.in', password: 'nope' });
+    const r = await api().post('/api/v1/admin/auth/login').send({ email: 'admin@filmytalents.com', password: 'nope' });
     expect(r.status).toBe(401);
     const m = await loginMember();
     expect((await api().get('/api/v1/admin/auth/me').set(auth(m.token))).status).toBe(401);
@@ -122,7 +126,7 @@ describe('admin login (email + password only)', () => {
 describe('admin team', () => {
   it('invite → accept → role permissions apply', async () => {
     const { token } = await loginAdmin();
-    const inv = await api().post('/api/v1/admin/team').set(auth(token)).send({ name: 'Kiran Rao', email: 'kiran@castinghub.in', role: 'Support Agent' });
+    const inv = await api().post('/api/v1/admin/team').set(auth(token)).send({ name: 'Kiran Rao', email: 'kiran@filmytalents.com', role: 'Support Agent' });
     expect(inv.status).toBe(201);
     const t = new URL(inv.body.inviteUrl).searchParams.get('token');
     const acc = await api().post('/api/v1/admin/auth/accept-invite').send({ token: t, password: 'support-pass-1' });
@@ -132,7 +136,7 @@ describe('admin team', () => {
     const denied = await api().get('/api/v1/admin/team').set(auth(acc.body.accessToken));
     expect(denied.status).toBe(403);
     // Duplicate email
-    const dup = await api().post('/api/v1/admin/team').set(auth(token)).send({ name: 'Xyz', email: 'kiran@castinghub.in', role: 'Moderator' });
+    const dup = await api().post('/api/v1/admin/team').set(auth(token)).send({ name: 'Xyz', email: 'kiran@filmytalents.com', role: 'Moderator' });
     expect(dup.status).toBe(409);
   });
 

@@ -29,6 +29,34 @@
       "when": 1793217552881,
       "tag": "0003_slot_change_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795673000000,
+      "tag": "0004_member_code_prefix",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795673100000,
+      "tag": "0005_ft_codes",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795750648188,
+      "tag": "0006_referral_commission",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796330000000,
+      "tag": "0007_filmytalents_admin_email",
+      "breakpoints": true
     }
   ]
 }

@@ -64,7 +64,7 @@ router.post('/order', ah(async (req, res) => {
   const gws = await availableGateways();
   if (!gws.length) throw badRequest('Payments are not available right now. Please try again later.');
   const gateway: GatewayId = b.gateway && gws.includes(b.gateway) ? b.gateway : gws[0];
-  const receipt = `CH${Date.now().toString(36).toUpperCase()}${randomCode(4)}`;
+  const receipt = `FT${Date.now().toString(36).toUpperCase()}${randomCode(4)}`;
   const order = await createOrder(gateway, {
     receipt, amount: q.amount,
     customer: { id: req.user!.id, name: b.billing.name, phone: req.user!.phone, email: b.billing.email },
