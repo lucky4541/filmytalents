@@ -32,7 +32,7 @@ const GROUPS = {
   firebase: z.object({ apiKey: z.string().trim().max(100), authDomain: z.string().trim().max(200), projectId: z.string().trim().regex(/^$|^[a-z0-9-]{4,40}$/, 'Project ID is lowercase letters, numbers and dashes'), appId: z.string().trim().max(100), messagingSenderId: z.string().trim().max(40) }).partial(),
   legal: z.object({ terms: z.string().max(50_000), privacy: z.string().max(50_000), refund: z.string().max(20_000), childSafety: z.string().max(20_000) }).partial(),
   security: z.object({ sessionTimeoutMin: z.number().int().min(5).max(1440), ipAllowlist: z.string().max(2000), loginAlerts: z.boolean() }).partial(),
-  sms: z.object({ provider: z.enum(['dummy', 'fast2sms', 'firebase']), route: z.enum(['otp', 'dlt', 'q']), senderId: z.string().max(10), templateId: z.string().max(40) }).partial(),
+  sms: z.object({ provider: z.enum(['dummy', 'fast2sms', 'firebase']), allowDummyLive: z.boolean(), route: z.enum(['otp', 'dlt', 'q']), senderId: z.string().max(10), templateId: z.string().max(40) }).partial(),
 } as const;
 type Group = keyof typeof GROUPS;
 
@@ -50,7 +50,8 @@ adminSettings.put('/:group', ah(async (req, res) => {
   if (!(group in GROUPS)) throw notFound('Settings group');
   const body = parse(GROUPS[group], req.body) as Record<string, unknown>;
   if (group === 'sms') {
-    if (body.provider === 'dummy' && isProd) throw badRequest('Dummy OTP can’t be turned on in production — anyone could log in with the dummy code.');
+    // Dummy OTP on the live site only when the admin ticks "Allow on the live site" (testing before SMS is ready).
+    if (body.provider === 'dummy' && isProd && body.allowDummyLive !== true) throw badRequest('Dummy OTP on the live site lets anyone log in with the dummy code. Tick “Allow on the live site (testing only)” to turn it on anyway.');
     if (body.provider === 'firebase') {
       const fb = await getSetting<{ apiKey?: string; projectId?: string }>('firebase', {});
       if (!fb.apiKey || !fb.projectId) throw badRequest('Save the Firebase API key and project ID first');
