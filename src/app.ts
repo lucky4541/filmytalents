@@ -11,6 +11,7 @@ import { errorHandler, notFoundHandler } from './middleware/error';
 import { pool } from './db';
 import { registerRoutes } from './routes';
 import { provider } from './lib/sms';
+import { sitemap } from './modules/system/sitemap';
 import { maintenanceGate } from './middleware/maintenance';
 
 export function createApp() {
@@ -44,6 +45,7 @@ export function createApp() {
     res.redirect(301, `${s3PublicBase()}${req.path}`);
   });
 
+  app.get('/sitemap.xml', (req, res, next) => { sitemap(req, res).catch(next); });
   app.get('/health', async (_req, res) => {
     let db = 'ok';
     try { await pool.query('SELECT 1'); } catch { db = 'down'; }

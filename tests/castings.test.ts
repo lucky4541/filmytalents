@@ -65,6 +65,16 @@ describe('admin castings', () => {
     expect(r.body.error.message).toMatch(/registration fee/);
   });
 
+  it('live sitemap lists open auditions only (no member profiles)', async () => {
+    const r = await api().get('/sitemap.xml');
+    expect(r.status).toBe(200);
+    expect(r.headers['content-type']).toMatch(/xml/);
+    expect(r.text).toContain('<urlset');
+    expect(r.text).toContain(`/casting-calls/${code}</loc>`);
+    expect(r.text).not.toContain('/talent/');
+    expect(r.text).not.toContain('/dashboard');
+  });
+
   it('public list & detail, filters by gender/age', async () => {
     const l = await api().get('/api/v1/castings?city=Hyderabad');
     expect(l.body.items.some((c: { code: string }) => c.code === code)).toBe(true);

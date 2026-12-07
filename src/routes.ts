@@ -23,6 +23,7 @@ import { memberReports, moderation } from './modules/moderation/reports.routes';
 import { site } from './modules/system/site.routes';
 import { adminAudit, adminCatalogue, adminSettings, adminSystem } from './modules/system/admin.routes';
 import { dashboard } from './modules/system/dashboard.routes';
+import { adminStorage } from './modules/system/storage.routes';
 import { adminUploads } from './modules/system/upload.routes';
 
 /** Every module adds its routes here. Member routes: /api/v1/…  Admin routes: /api/v1/admin/… */
@@ -68,6 +69,7 @@ export function registerRoutes(app: Express) {
 
   // Module 7: system
   app.use('/api/v1/site', site);
+  app.use('/api/v1/admin/settings/storage', adminStorage);
   app.use('/api/v1/admin/settings', adminSettings);
   app.use('/api/v1/admin/catalogue', adminCatalogue);
   app.use('/api/v1/admin/audit', adminAudit);

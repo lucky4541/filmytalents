@@ -116,6 +116,8 @@ sudo certbot --nginx -d filmytalents.com -d www.filmytalents.com -d admin.filmyt
 5. Pay ₹1-ish in test mode end-to-end, then switch both gateways to **Live** keys.
 
 ## 6b. File storage on Amazon S3 (recommended — required on Render)
+
+> **Easiest:** set it in **Admin → Settings → Media storage** — pick AWS S3 (+ CloudFront) or Cloudflare R2, paste the bucket and keys, click **Save** (it test-uploads first), then **Copy existing files**. No server settings or redeploy needed; keys are stored encrypted. The `STORAGE_DRIVER` / `S3_*` settings below still work and are used until you save in the admin panel.
 Render (and most cloud hosts) wipe the server disk on every deploy, so photos saved there disappear.
 Store files in S3 instead:
 

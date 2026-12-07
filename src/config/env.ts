@@ -79,6 +79,4 @@ if (env.STORAGE_DRIVER === 's3' && !isTest) {
     process.exit(1);
   }
 }
-if (isProd && env.STORAGE_DRIVER === 'local') {
-  console.warn('⚠️  STORAGE_DRIVER=local in production: on Render/most clouds uploaded photos are lost on every deploy. Use S3 (DEPLOY.md → 6b).');
-}
+// Storage can also be set in Admin → Settings → Media storage; the server logs which one is active at start-up.

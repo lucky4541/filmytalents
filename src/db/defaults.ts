@@ -23,7 +23,7 @@ export const ROLE_PERMS: Record<string, string[]> = {
 };
 
 export const CATALOGUE: Record<string, string[]> = {
-  crafts: ['Actor', 'Actress', 'Model', 'Dancer', 'Singer', 'Anchor', 'Child Artist', 'Voice Artist', 'Influencer', 'Theatre Artist', 'Stand-up Comedian', 'Musician'],
+  crafts: ['Actor', 'Actress', 'Model', 'Dancer', 'Singer', 'Anchor', 'Child Artist', 'Voice Artist', 'Influencer', 'Theatre Artist', 'Stand-up Comedian', 'Musician', 'Producer', 'Director', 'Writer'],
   projectTypes: ['Feature Film', 'Web Series', 'Short Film', 'TV Serial', 'Ad / Campaign', 'Music Video', 'Theatre', 'Event / Anchoring', 'Modelling / Print'],
   languages: ['Telugu', 'Hindi', 'Tamil', 'Kannada', 'Malayalam', 'English', 'Bengali', 'Marathi', 'Gujarati', 'Punjabi'],
   cities: ['Hyderabad', 'Mumbai', 'Chennai', 'Bengaluru', 'Delhi', 'Kolkata', 'Kochi', 'Pune', 'Visakhapatnam', 'Vijayawada', 'Ahmedabad', 'Jaipur'],
