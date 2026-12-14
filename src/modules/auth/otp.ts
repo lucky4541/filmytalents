@@ -2,6 +2,7 @@ import { randomInt } from 'crypto';
 import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { db, schema } from '../../db';
 import { env, isProd } from '../../config/env';
+import { logger } from '../../lib/logger';
 import { hmacSha256, safeEqual } from '../../lib/crypto';
 import { badRequest, tooMany } from '../../lib/errors';
 import { provider, sendOtpSms } from '../../lib/sms';
@@ -24,6 +25,7 @@ export async function sendOtp(phone: string, purpose: Purpose, ip?: string) {
   if (n >= env.OTP_MAX_PER_DAY) throw tooMany('Too many codes requested today. Please try again tomorrow or contact support.');
 
   const via = await provider();
+  logger.info({ phone: `******${phone.slice(-4)}`, purpose, provider: via }, '[OTP] send requested');
   // Firebase sends the SMS from the member's browser; we only hand over the (public) web config.
   if (via === 'firebase') return { sent: true, provider: 'firebase', firebase: await firebaseClientConfig(), expiresIn: 300, resendIn: env.OTP_RESEND_SECONDS, length: 6 };
   const dummy = via === 'dummy';
