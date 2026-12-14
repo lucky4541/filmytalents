@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { env } from '../../config/env';
 import { logger } from '../logger';
 import { getSecret, getSetting } from '../settings';
@@ -7,7 +8,7 @@ export interface SmsResult { ok: boolean; provider: string; ref?: string; error?
 /** Indian 10-digit number from +91XXXXXXXXXX. */
 const ten = (phone: string) => phone.replace(/\D/g, '').slice(-10);
 
-export interface SmsSettings { provider?: 'dummy' | 'fast2sms' | 'firebase'; allowDummyLive?: boolean; route?: 'otp' | 'dlt' | 'q'; senderId?: string; templateId?: string }
+export interface SmsSettings { provider?: 'dummy' | 'fast2sms' | 'firebase' | 'diotp'; allowDummyLive?: boolean; route?: 'otp' | 'dlt' | 'q'; senderId?: string; templateId?: string }
 
 /** SMS settings from Admin → Settings → SMS, falling back to .env. */
 export async function smsConfig() {
@@ -21,7 +22,7 @@ export async function smsConfig() {
 }
 
 /** Picks the provider from settings (admin panel) or .env. */
-export async function provider(): Promise<'dummy' | 'fast2sms' | 'firebase'> {
+export async function provider(): Promise<'dummy' | 'fast2sms' | 'firebase' | 'diotp'> {
   return (await smsConfig()).provider;
 }
 
@@ -52,6 +53,60 @@ async function fast2sms(body: Record<string, string>): Promise<SmsResult> {
   }
 }
 
+/* ───────────── DiOTP (https://api-diotp.diorbit.com) ─────────────
+ * DiOTP creates and checks the code itself: we send the phone, keep the returned request_id, and later ask DiOTP to verify. */
+const DIOTP_BASE = 'https://api-diotp.diorbit.com/v1/otp';
+const DIOTP_PURPOSE: Record<string, string> = { REGISTER: 'signup', LOGIN: 'login', RESET_PASSWORD: 'password_reset', CHANGE_PHONE: 'verify' };
+
+async function diotpKey() {
+  return (await getSecret('diotp.apiKey')) ?? env.DIOTP_API_KEY;
+}
+
+export async function diotpSend(phone: string, purpose: string): Promise<SmsResult> {
+  const key = await diotpKey();
+  if (!key) return { ok: false, provider: 'diotp', error: 'DIOTP_API_KEY is not set' };
+  try {
+    const res = await fetch(`${DIOTP_BASE}/send`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+      body: JSON.stringify({ to: ten(phone), country_code: 91, channel: 'sms', purpose: DIOTP_PURPOSE[purpose] ?? 'signup' }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const data = (await res.json().catch(() => ({}))) as { request_id?: string; error?: { code?: string; message?: string } };
+    if (!res.ok || !data.request_id) {
+      const msg = data.error?.message ?? data.error?.code ?? `HTTP ${res.status}`;
+      logger.warn({ status: res.status, error: data.error }, '[DiOTP] send rejected');
+      return { ok: false, provider: 'diotp', error: msg };
+    }
+    logger.info({ phone: `******${ten(phone).slice(-4)}`, requestId: data.request_id }, '[DiOTP] code sent');
+    return { ok: true, provider: 'diotp', ref: data.request_id };
+  } catch (e) {
+    logger.error({ err: e }, '[DiOTP] send failed');
+    return { ok: false, provider: 'diotp', error: 'SMS service did not respond' };
+  }
+}
+
+/** Asks DiOTP whether the typed code is right. `code` is DiOTP's error code when not ok (e.g. invalid_code). */
+export async function diotpVerify(requestId: string, code: string): Promise<{ ok: boolean; code?: string; error?: string }> {
+  const key = await diotpKey();
+  if (!key) return { ok: false, error: 'DIOTP_API_KEY is not set' };
+  try {
+    const res = await fetch(`${DIOTP_BASE}/verify`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ request_id: requestId, code }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.ok) return { ok: true };
+    const data = (await res.json().catch(() => ({}))) as { error?: { code?: string; message?: string } };
+    logger.warn({ status: res.status, error: data.error }, '[DiOTP] verify rejected');
+    return { ok: false, code: data.error?.code, error: data.error?.message };
+  } catch (e) {
+    logger.error({ err: e }, '[DiOTP] verify failed');
+    return { ok: false, error: 'SMS service did not respond' };
+  }
+}
+
 /** Sends a login code. In dummy mode nothing is sent and the code is logged. */
 export async function sendOtpSms(phone: string, code: string): Promise<SmsResult> {
   if ((await provider()) === 'dummy') {
@@ -68,6 +123,7 @@ export async function sendOtpSms(phone: string, code: string): Promise<SmsResult
 
 /** Sends a plain text SMS (alerts). Uses the Quick SMS route. */
 export async function sendTextSms(phone: string, message: string): Promise<SmsResult> {
+  if ((await provider()) === 'diotp') return { ok: false, provider: 'diotp', error: 'DiOTP only sends login codes. Use Fast2SMS for text alerts.' };
   if ((await provider()) === 'dummy') {
     logger.info({ phone: `******${ten(phone).slice(-4)}` }, `[dummy SMS] ${message}`);
     return { ok: true, provider: 'dummy' };
@@ -79,6 +135,7 @@ export async function sendTextSms(phone: string, message: string): Promise<SmsRe
 export async function sendBulkTextSms(phones: string[], message: string): Promise<{ sent: number; failed: number }> {
   const list = [...new Set(phones.map(ten).filter((p) => /^[6-9]\d{9}$/.test(p)))];
   if (!list.length) return { sent: 0, failed: 0 };
+  if ((await provider()) === 'diotp') return { sent: 0, failed: list.length };
   if ((await provider()) === 'dummy') {
     logger.info({ count: list.length }, `[dummy SMS] bulk: ${message}`);
     return { sent: list.length, failed: 0 };
