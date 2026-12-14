@@ -32,7 +32,7 @@ const GROUPS = {
   firebase: z.object({ apiKey: z.string().trim().max(100), authDomain: z.string().trim().max(200), projectId: z.string().trim().regex(/^$|^[a-z0-9-]{4,40}$/, 'Project ID is lowercase letters, numbers and dashes'), appId: z.string().trim().max(100), messagingSenderId: z.string().trim().max(40) }).partial(),
   legal: z.object({ terms: z.string().max(50_000), privacy: z.string().max(50_000), refund: z.string().max(20_000), childSafety: z.string().max(20_000) }).partial(),
   security: z.object({ sessionTimeoutMin: z.number().int().min(5).max(1440), ipAllowlist: z.string().max(2000), loginAlerts: z.boolean() }).partial(),
-  sms: z.object({ provider: z.enum(['dummy', 'fast2sms', 'firebase']), allowDummyLive: z.boolean(), route: z.enum(['otp', 'dlt', 'q']), senderId: z.string().max(10), templateId: z.string().max(40) }).partial(),
+  sms: z.object({ provider: z.enum(['dummy', 'fast2sms', 'firebase', 'diotp']), allowDummyLive: z.boolean(), route: z.enum(['otp', 'dlt', 'q']), senderId: z.string().max(10), templateId: z.string().max(40) }).partial(),
 } as const;
 type Group = keyof typeof GROUPS;
 
@@ -42,7 +42,7 @@ adminSettings.get('/', ah(async (_req, res) => {
   out.sms = { ...(out.sms as object), ...(await smsConfig()) };
   out.launch = { ...(out.launch as object), previewKey: undefined, ceremonyKey: undefined };
   const hints = await secretHints();
-  res.json({ ...out, appUrl: env.PUBLIC_APP_URL.replace(/\/$/, ''), launchPreviewKey: await launchPreviewKey(), launchCeremonyKey: await launchCeremonyKey(), secrets: { fast2smsApiKey: hints['fast2sms.apiKey'] ?? null } });
+  res.json({ ...out, appUrl: env.PUBLIC_APP_URL.replace(/\/$/, ''), launchPreviewKey: await launchPreviewKey(), launchCeremonyKey: await launchCeremonyKey(), secrets: { fast2smsApiKey: hints['fast2sms.apiKey'] ?? null, diotpApiKey: hints['diotp.apiKey'] ?? null } });
 }));
 
 adminSettings.put('/:group', ah(async (req, res) => {
@@ -56,6 +56,7 @@ adminSettings.put('/:group', ah(async (req, res) => {
       const fb = await getSetting<{ apiKey?: string; projectId?: string }>('firebase', {});
       if (!fb.apiKey || !fb.projectId) throw badRequest('Save the Firebase API key and project ID first');
     }
+    if (body.provider === 'diotp' && !(await secretHints())['diotp.apiKey'] && !process.env.DIOTP_API_KEY) throw badRequest('Add the DiOTP API key first');
     if (body.provider === 'fast2sms' && !(await secretHints())['fast2sms.apiKey'] && !process.env.FAST2SMS_API_KEY) throw badRequest('Add the Fast2SMS API key first');
     if (body.route === 'dlt' && (!body.senderId || !body.templateId)) {
       const cur = await smsConfig();
@@ -81,6 +82,14 @@ adminSettings.put('/secrets/fast2sms', ah(async (req, res) => {
   await setSecret('fast2sms.apiKey', apiKey, req.admin!.name);
   await audit(req, 'settings', 'Updated Fast2SMS API key', 'sms');
   res.json({ hint: apiKey.slice(-4), balance: await fast2smsBalance() });
+}));
+
+/** DiOTP API key (write-only). */
+adminSettings.put('/secrets/diotp', ah(async (req, res) => {
+  const { apiKey } = parse(z.object({ apiKey: z.string().trim().min(10, 'This key looks too short').max(300) }), req.body);
+  await setSecret('diotp.apiKey', apiKey, req.admin!.name);
+  await audit(req, 'settings', 'Updated DiOTP API key', 'sms');
+  res.json({ hint: apiKey.slice(-4) });
 }));
 
 adminSettings.get('/sms/balance', ah(async (_req, res) => { res.json(await fast2smsBalance()); }));
